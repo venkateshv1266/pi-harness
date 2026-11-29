@@ -75,7 +75,6 @@ import { uuidv7, type AssistantMessage, type Context, type ThinkingLevel } from 
 import {
 	convertToLlm,
 	defineTool,
-	keyHint,
 	truncateToVisualLines,
 	type ContextEditEntryDraft,
 	type CustomEntryDraft,
@@ -2078,7 +2077,7 @@ const recallToolRenderers: ToolRenderers = {
 				if (state.skipped) {
 					lines.push(
 						theme.fg("muted", `... (${state.skipped} more lines,`) +
-							` ${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`,
+							` ${context.keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`,
 					);
 				}
 				return lines;

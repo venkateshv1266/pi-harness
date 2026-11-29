@@ -19,7 +19,7 @@
 
 import {
   type ExtensionAPI,
-  keyHint,
+  type KeybindingHints,
   type Theme,
 } from "@earendil-works/pi-coding-agent";
 import { Container, Text, truncateToWidth } from "@earendil-works/pi-tui";
@@ -54,6 +54,7 @@ function buildTextResult(
   summary: string,
   options: { expanded: boolean; isPartial: boolean },
   theme: Theme,
+  keyHint?: KeybindingHints["keyHint"],
 ): void {
   const state = component.state;
   component.clear();
@@ -90,7 +91,7 @@ function buildTextResult(
       if (state.cachedSkipped && state.cachedSkipped > 0) {
         const hint =
           theme.fg("muted", `... (${state.cachedSkipped} more lines,`) +
-          ` ${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`;
+          ` ${keyHint ? keyHint("app.tools.expand", "to expand") : "to expand"}${theme.fg("muted", ")")}`;
         lines.push(truncateToWidth(hint, width, "..."));
       }
       return lines;
@@ -499,7 +500,7 @@ export default function (pi: ExtensionAPI) {
       const summary = isError
         ? "search failed"
         : `${count} result${count === 1 ? "" : "s"}${details?.backend ? ` (${details.backend})` : ""}`;
-      buildTextResult(component, resultText(result), summary, options, theme);
+      buildTextResult(component, resultText(result), summary, options, theme, context.keyHint);
       component.invalidate();
       return component;
     },
@@ -563,7 +564,7 @@ export default function (pi: ExtensionAPI) {
       const summary = isError
         ? "fetch failed"
         : `fetched ${len.toLocaleString()} chars`;
-      buildTextResult(component, resultText(result), summary, options, theme);
+      buildTextResult(component, resultText(result), summary, options, theme, context.keyHint);
       component.invalidate();
       return component;
     },
