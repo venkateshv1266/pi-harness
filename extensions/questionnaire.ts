@@ -391,6 +391,11 @@ export default function questionnaire(pi: ExtensionAPI) {
 					},
 					handleInput,
 				};
+			}, {
+				blocked: {
+					kind: "question",
+					message: `answer ${questions.length} question${questions.length === 1 ? "" : "s"}`,
+				},
 			});
 
 			if (result.cancelled) {
