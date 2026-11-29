@@ -159,7 +159,7 @@ const shared: SharedState = ((globalThis as Record<symbol, unknown>)[SHARED_STAT
 	scopeHashCache: new Map<string, string>(),
 	nextCmdId: 0,
 	reaperTimer: undefined,
-} as SharedState);
+}) as SharedState;
 
 const receiptChildren = shared.receiptChildren;
 const live = shared.live;

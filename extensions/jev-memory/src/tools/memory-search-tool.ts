@@ -1,6 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { StringEnum } from "@earendil-works/pi-ai";
 import { DatabaseManager } from '../store/db.js';
 import { searchMemories, getMemoryStats } from '../store/sqlite-memory-store.js';
 import type { MemoryCategory } from '../types.js';
@@ -12,6 +11,10 @@ import { DEFAULT_JEV_CONFIG, type JevConfig } from "../jev/config.js";
 import { GATE_CALL_DEADLINE_MS } from "../jev/gates.js";
 import { RERANK_QUESTIONS } from "../jev/questions.js";
 import { rerankKeep, rerankScore } from "../jev/scoring.js";
+
+const MEMORY_TARGETS = ['memory', 'user', 'failure', 'project'] as const;
+type MemoryTarget = (typeof MEMORY_TARGETS)[number];
+const MEMORY_CATEGORIES = ['failure', 'correction', 'insight', 'preference', 'convention', 'tool-quirk'] as const;
 
 interface SearchResult {
   success: boolean;
@@ -108,8 +111,8 @@ Returns matching memory entries with their mutation target, scope, and dates. Th
     parameters: Type.Object({
       query: Type.String({ description: 'Search query. Use natural language or specific terms.' }),
       project: Type.Optional(Type.String({ description: 'Filter by project name. Pass null for global memories only.' })),
-      target: Type.Optional(StringEnum(['memory', 'user', 'failure', 'project'] as const, { description: 'Filter by target type: memory, user, failure, or project-attributed memories.' })),
-      category: Type.Optional(StringEnum(['failure', 'correction', 'insight', 'preference', 'convention', 'tool-quirk'] as const, { description: 'Filter by memory category.' })),
+      target: Type.Optional(Type.Unsafe<MemoryTarget>({ type: 'string', enum: [...MEMORY_TARGETS], description: 'Filter by target type: memory, user, failure, or project-attributed memories.' })),
+      category: Type.Optional(Type.Unsafe<MemoryCategory>({ type: 'string', enum: [...MEMORY_CATEGORIES], description: 'Filter by memory category.' })),
       limit: Type.Optional(Type.Number({ description: 'Maximum results to return (default: 10, max: 20).' })),
     }),
     execute: async (_id: string, args: { query: string; project?: string; target?: 'memory' | 'user' | 'failure' | 'project'; category?: string; limit?: number }) => {

@@ -10,7 +10,6 @@
  * correct for that point in history.
  */
 
-import { StringEnum } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { matchesKey, Text, truncateToWidth } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
@@ -28,8 +27,11 @@ interface TodoDetails {
 	error?: string;
 }
 
+const TODO_ACTIONS = ["list", "add", "toggle", "clear"] as const;
+type TodoAction = (typeof TODO_ACTIONS)[number];
+
 const TodoParams = Type.Object({
-	action: StringEnum(["list", "add", "toggle", "clear"] as const),
+	action: Type.Unsafe<TodoAction>({ type: "string", enum: [...TODO_ACTIONS] }),
 	text: Type.Optional(Type.String({ description: "Todo text (for add)" })),
 	id: Type.Optional(Type.Number({ description: "Todo ID (for toggle)" })),
 });

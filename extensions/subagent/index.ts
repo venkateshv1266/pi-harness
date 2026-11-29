@@ -22,7 +22,6 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { Message } from "@earendil-works/pi-ai";
-import { StringEnum } from "@earendil-works/pi-ai";
 import {
 	CONFIG_DIR_NAME,
 	type ExtensionAPI,
@@ -449,7 +448,11 @@ const ChainItem = Type.Object({
 	timeoutMs: Type.Optional(Type.Number({ description: "Optional timeout in milliseconds" })),
 });
 
-const AgentScopeSchema = StringEnum(["user", "project", "both"] as const, {
+// Type.Unsafe keeps the literal union in Static<> while emitting the plain
+// { type: "string", enum: [...] } shape that providers rejecting anyOf accept.
+const AgentScopeSchema = Type.Unsafe<AgentScope>({
+	type: "string",
+	enum: ["user", "project", "both"],
 	description: 'Which agent directories to use. Default: "user". Use "both" to include project-local agents.',
 	default: "user",
 });

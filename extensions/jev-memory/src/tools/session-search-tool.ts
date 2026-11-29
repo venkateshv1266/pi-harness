@@ -1,7 +1,6 @@
 import * as path from 'node:path';
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { StringEnum } from "@earendil-works/pi-ai";
 import { DatabaseManager } from '../store/db.js';
 import { searchSessions, getIndexedMessageCount } from '../store/session-search.js';
 import { searchSessionAnchors } from '../store/session-anchor-search.js';
@@ -10,6 +9,9 @@ import type { SessionSearchConfig } from '../types.js';
 import { AGENT_ROOT } from '../paths.js';
 import { createSharedToolResultRenderer } from './shared-output-view.js';
 import { searchResultView } from './tool-result-views.js';
+
+const SESSION_ROLES = ['user', 'assistant'] as const;
+type SessionRole = (typeof SESSION_ROLES)[number];
 
 interface SearchResult {
   success: boolean;
@@ -164,7 +166,7 @@ Returns bounded conversation snippets with session dates and project context. La
     parameters: Type.Object({
       query: Type.String({ description: 'Search query. Use natural language or specific terms.' }),
       project: Type.Optional(Type.String({ description: 'Filter by project name (optional).' })),
-      role: Type.Optional(StringEnum(['user', 'assistant'] as const, { description: 'Filter by message role (optional).' })),
+      role: Type.Optional(Type.Unsafe<SessionRole>({ type: 'string', enum: [...SESSION_ROLES], description: 'Filter by message role (optional).' })),
       limit: Type.Optional(Type.Number({
         description: 'Maximum results to return (default: 10, min: 1, max: 20).',
         minimum: 1,

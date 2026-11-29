@@ -323,6 +323,8 @@ export default function (pi: ExtensionAPI) {
 	// call — so the routed model serves the whole task. Only new tasks are routed;
 	// follow-ups keep the current model to preserve prompt-cache coherence.
 	pi.on("before_agent_start", async (event, ctx) => {
+		// Only a user-submitted run carries `prompt`; a custom-message run has none to classify.
+		if (event.messageType !== "user") return;
 		if (envKill || cooldownUntil > Date.now()) return;
 		const cfg = loadSettings();
 		if (cfg.enabled === false) return;
