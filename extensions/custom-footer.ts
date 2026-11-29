@@ -6,7 +6,8 @@
  *          D: $used/$cap (pct%)                     M: $used/$cap (pct%)
  * Editor:  ╭─────────── 🤖 <model> (<thinking>) ─╮            (top border)
  *          │ <input>                               │            (side borders)
- *          ╰─ 📁 <cwd> 🌿 <branch> ─── <ctx%> (<max>) $<cost> ─╯    (bottom; 🌿 omitted outside a git repo)
+ *          ╰─ 📁 <cwd> 🌿 <branch> ─── <ctx%> (<max>) [~]$<cost> ─╯    (bottom; 🌿 omitted outside a git repo,
+ *                                                                    ~ marks a catalog estimate)
  *
  * Strips are non-capturing overlays, re-created whenever the editor's rendered
  * geometry changes (multi-line input, autocomplete height) and hidden while the
@@ -160,14 +161,23 @@ async function getCurrentOpenRouterKey(ctx: ExtensionContext): Promise<string | 
 	return auth?.auth.apiKey;
 }
 
-function sessionCost(ctx: ExtensionContext): number {
-	let cost = 0;
+function sessionCost(ctx: ExtensionContext): { total: number; billed: boolean } {
+	let total = 0;
+	// pi marks a total as provider-billed only when every part reports one; any
+	// catalog estimate makes the sum an estimate.
+	let billed = true;
 	for (const e of ctx.sessionManager.getBranch()) {
 		if (e.type === "message" && e.message.role === "assistant") {
-			cost += (e.message as AssistantMessage).usage.cost.total;
+			const cost = (e.message as AssistantMessage).usage.cost;
+			total += cost.total;
+			if (cost.totalFromProvider !== true) billed = false;
 		}
 	}
-	return cost;
+	return { total, billed };
+}
+
+function formatCost(cost: { total: number; billed: boolean }): string {
+	return ` ${cost.billed ? "" : "~"}$${cost.total.toFixed(3)}`;
 }
 
 function truncateMiddle(text: string, max: number): string {
@@ -224,7 +234,7 @@ function renderUsageStrip(ctx: ExtensionContext, width: number, theme: Theme): s
 	const pct = ctxMax > 0 ? Math.min(100, Math.round(((usage?.tokens ?? 0) / ctxMax) * 100)) : 0;
 	const color: ThemeColor = pct >= 85 ? "error" : pct >= 60 ? "warning" : "muted";
 	const pctText = theme.fg(color, `${pct}%`);
-	const costText = theme.fg("warning", ` $${sessionCost(ctx).toFixed(3)}`);
+	const costText = theme.fg("warning", formatCost(sessionCost(ctx)));
 	const full = border("─ ") + pctText + theme.fg("dim", ` (${fmtCtx(ctxMax)})`) + costText + border(" ─╯");
 	const compact = border("─ ") + pctText + costText + border(" ─╯");
 	const content = width >= visibleWidth(full) ? full : compact;
@@ -262,7 +272,7 @@ function usageContentWidth(ctx: ExtensionContext, withMax: boolean): number {
 		visibleWidth("─ ") +
 		visibleWidth(`${pct}%`) +
 		maxPart +
-		visibleWidth(` $${sessionCost(ctx).toFixed(3)}`) +
+		visibleWidth(formatCost(sessionCost(ctx))) +
 		visibleWidth(" ─╯")
 	);
 }
