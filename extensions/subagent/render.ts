@@ -415,7 +415,7 @@ function appendAgentStats(
 
 const ASSIGNMENT_FRAME_INSET_CONST = 3;
 
-function createMarkdownSectionRenderer(text: string, theme: ThemeLike): (width: number) => { lines: string[] } {
+function createMarkdownSectionRenderer(text: string, theme: ThemeLike): (width: number) => { lines: readonly string[] } {
 	const md = new Markdown(text, 0, 0, getMarkdownTheme(), { color: (l: string) => theme.fg("muted", l) });
 	return (width) => ({ lines: md.render(Math.max(1, width - ASSIGNMENT_FRAME_INSET_CONST)) });
 }

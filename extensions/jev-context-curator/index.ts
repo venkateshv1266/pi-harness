@@ -2041,7 +2041,7 @@ const RECALL_PREVIEW_VISUAL_LINES = 10;
 
 interface RecallPreviewState {
 	width?: number;
-	lines?: string[];
+	lines?: readonly string[];
 	skipped?: number;
 }
 
