@@ -181,6 +181,12 @@ fs.writeFileSync(
 	path.join(rulesDir, "broken-regex.md"),
 	`---\nname: broken-regex\ncondition: ["(?P<oops>x)"]\nscope: [text]\n---\n\nfixture\n`,
 );
+// A rules README that documents `condition:` in a code block is not a broken
+// rule and must not warn on every session start.
+fs.writeFileSync(
+	path.join(rulesDir, "README.md"),
+	"# Rules\n\n```yaml\nname: example\ncondition: [\"x\"]\n```\n",
+);
 {
 	const notes: string[] = [];
 	const ctx = {
@@ -193,6 +199,7 @@ fs.writeFileSync(
 	for (const h of handlers["session_start"] ?? []) await h({}, ctx);
 	check(notes.some((n) => n.includes("dead-gate.md") && n.includes("verify")), `load must warn about a dropped verify gate (got ${JSON.stringify(notes)})`);
 	check(notes.some((n) => n.includes("broken-regex.md")), `load must warn about an uncompilable condition (got ${JSON.stringify(notes)})`);
+	check(!notes.some((n) => n.includes("README.md")), `a rules README must not warn (got ${JSON.stringify(notes)})`);
 }
 
 fs.rmSync(root, { recursive: true, force: true });

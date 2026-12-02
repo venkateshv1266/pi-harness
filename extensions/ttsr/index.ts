@@ -229,7 +229,11 @@ export default async function ttsrExtension(pi: ExtensionAPI) {
 		if (notify) {
 			const name = path.basename(file);
 			if (!rule) {
-				if (/^(?:condition|astCondition|ttsrTrigger)\s*:/m.test(raw)) notify(`ttsr: ${name}: not loaded — no trigger compiled, check the regex`);
+				// Only a file that declares a rule name can be a rule that failed to load;
+				// a README documenting `condition:` in a code block is not one.
+				const fm = raw.match(/^---\n([\s\S]*?)\n---/)?.[1];
+				const isRule = Boolean(fm && /^name\s*:/m.test(fm) && /^(?:condition|astCondition|ttsrTrigger|ttsr_trigger|ast_condition)\s*:/m.test(fm));
+				if (isRule) notify(`ttsr: ${name}: not loaded — no trigger compiled, check the regex`);
 			} else {
 				const dropped = droppedFrontmatterKeys(raw, rule);
 				if (dropped.length) notify(`ttsr: ${name}: dropped frontmatter ${dropped.join(", ")} — rule is disarmed`);
