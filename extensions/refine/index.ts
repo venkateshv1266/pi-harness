@@ -112,12 +112,12 @@ verify: {type: noul, instructions: "...", threshold: 0.7, minConfidence: 0.5, on
 ---
 Reminder body (what the agent sees on match). Keep it short and directive.
 
-TOOL-SCOPE CONDITIONS MUST BE ANCHORED TO THE TOOL. The tool haystack is
-`toolName + "\n" + payload`, so a bare token also matches any write/edit whose
-CONTENT mentions it (a doc, a config, a helper script) and blocks that write.
-Write `^bash\\n[\\s\\S]*<pattern>` for a command, `^write\\n`/`^edit\\n` for file
-content, or gate with `globs`. A prose rule for the agent's own output uses
-`scope: [text, thinking]` and needs no anchor.
+TOOL-SCOPE CONDITIONS MUST BE ANCHORED TO THE TOOL. The tool haystack is the
+tool name, a newline, then the payload, so a bare token also matches any
+write/edit whose CONTENT mentions it (a doc, a config, a helper script) and
+blocks that write. Prefix a command rule with ^bash\\n[\\s\\S]* , a file-content
+rule with ^write\\n or ^edit\\n , or gate with globs. A prose rule for the agent's
+own output uses scope [text, thinking] and needs no anchor.
 
 A rule is ONLY justified when the failure has a detectable signature in the
 agent's own output (a text pattern it emits, or a code shape it writes).
