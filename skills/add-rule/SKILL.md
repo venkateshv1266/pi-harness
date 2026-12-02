@@ -264,8 +264,9 @@ matches via `node -e "const {parse,Lang}=require('@ast-grep/napi'); const r=pars
 
 If the rule carries a `verify:` gate, the validator also checks the spec
 (inline JSON object, non-empty instructions, criteria for `choice`/`score`,
-numeric threshold, valid `onFail`) — a malformed gate is silently dropped at
-runtime otherwise, so treat its errors as blocking.
+numeric threshold, valid `onFail`). A gate the parser cannot read now surfaces
+at load as `ttsr: <file>: dropped frontmatter verify — rule is disarmed`, so
+treat validator errors as blocking and never ignore that warning.
 
 The validator enforces the bucket policy: it will ERROR on always-apply rules
 and on rulebook entries that name a specific command, and WARN on rulebook

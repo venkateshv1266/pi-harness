@@ -38,7 +38,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { jevCall as sharedJevCall, jevKey, scrubSecrets, type Question } from "../../utils/jev-client.ts";
 import { logDecision, logOutcome, looksLikeUserCorrection, type Verdict as OutcomeVerdict } from "../../utils/jev-outcomes.ts";
-import { initAstGrep, matchAstRules, matchRules, parseRuleSource, type Bucket, type Rule, type Scope, type VerifySpec } from "./matcher.ts";
+import { droppedFrontmatterKeys, initAstGrep, matchAstRules, matchRules, parseRuleSource, type Bucket, type Rule, type Scope, type VerifySpec } from "./matcher.ts";
 import { noveltySatisfied, cacheKey, type ReadReceipt } from "./ledger.ts";
 import { contextStats, entryStatLine, pruneCandidates, statsFor } from "./telemetry.ts";
 import { buildContextRules, contextListText, readContextDocs, writeContextIndex, DEFAULT_DIGEST, type LoadedEntry, type RegistryDigestConfig } from "./registry.ts";
@@ -164,13 +164,13 @@ export default async function ttsrExtension(pi: ExtensionAPI) {
 		return dirs;
 	}
 
-	function loadRules(ctxCwd: string, trusted: boolean): Rule[] {
+	function loadRules(ctxCwd: string, trusted: boolean, notify?: (msg: string) => void): Rule[] {
 		const seen = new Set<string>();
 		const out: Rule[] = [];
 		for (const dir of ruleDirs(ctxCwd, trusted)) {
 			if (!fs.existsSync(dir)) continue;
 			for (const file of listMarkdownFiles(dir)) {
-				const rule = parseRule(file);
+				const rule = parseRule(file, notify);
 				if (!rule || seen.has(rule.name)) continue;
 				seen.add(rule.name);
 				out.push(rule);
@@ -182,7 +182,7 @@ export default async function ttsrExtension(pi: ExtensionAPI) {
 	// Rules = hand-written files + registry-synthesized context rules. The
 	// registry is best-effort: a load failure never breaks rule loading.
 	function loadAllRules(cwd: string, trusted: boolean, notify?: (msg: string) => void): Rule[] {
-		const rules = loadRules(cwd, trusted);
+		const rules = loadRules(cwd, trusted, notify);
 		registryEntries = [];
 		if (process.env.TTSR_CONTEXT_REGISTRY === "0") return rules;
 		try {
@@ -221,8 +221,21 @@ export default async function ttsrExtension(pi: ExtensionAPI) {
 		return acc;
 	}
 
-	function parseRule(file: string): Rule | null {
-		return parseRuleSource(fs.readFileSync(file, "utf8"), file);
+	function parseRule(file: string, notify?: (msg: string) => void): Rule | null {
+		const raw = fs.readFileSync(file, "utf8");
+		const rule = parseRuleSource(raw, file);
+		// A declared condition/verify that did not survive the parse leaves the rule
+		// half-armed (or unloaded); say so rather than running it disarmed.
+		if (notify) {
+			const name = path.basename(file);
+			if (!rule) {
+				if (/^(?:condition|astCondition|ttsrTrigger)\s*:/m.test(raw)) notify(`ttsr: ${name}: not loaded — no trigger compiled, check the regex`);
+			} else {
+				const dropped = droppedFrontmatterKeys(raw, rule);
+				if (dropped.length) notify(`ttsr: ${name}: dropped frontmatter ${dropped.join(", ")} — rule is disarmed`);
+			}
+		}
+		return rule;
 	}
 
 	// ─── Repeat / suppression ───────────────────────────────────────────────

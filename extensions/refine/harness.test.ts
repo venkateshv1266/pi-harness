@@ -434,3 +434,54 @@ test("a taken pairing target blocks the whole extension arm", async () => {
 		cleanup();
 	}
 });
+
+test("arm refuses a rule whose gate or trigger would be dropped", async () => {
+	const { agentRoot, contextsRoot, refineRoot, cleanup } = roots();
+	try {
+		const deadGate: Proposal = {
+			kind: "rule",
+			name: "dead-gate",
+			title: "Gate in a shape the parser drops",
+			evidence: "e",
+			files: { "dead-gate.md": '---\nname: dead-gate\ncondition: ["x"]\nverify:\n  - nope\n---\nBody\n' },
+		};
+		const noTrigger: Proposal = {
+			kind: "rule",
+			name: "no-trigger",
+			title: "No condition at all",
+			evidence: "e",
+			files: { "no-trigger.md": "---\nname: no-trigger\ndescription: prose only\n---\nBody\n" },
+		};
+		for (const p of [deadGate, noTrigger]) {
+			await stageProposal(refineRoot, p, { ...meta, kind: "rule", name: p.name, title: p.title, evidence: p.evidence, files: p.files });
+		}
+		for (const item of await listStaged(refineRoot)) {
+			const armed = await armProposal({ agentRoot, contextsRoot, refineRoot, item, timestamp: `bad-${item.name}` });
+			assert.equal(armed.ok, false, `${item.name} should not arm`);
+			if (!armed.ok) assert.match(armed.reason, /dropped|never fire/);
+			assert.equal(existsSync(join(agentRoot, "rules", `${item.name}.md`)), false);
+		}
+	} finally {
+		cleanup();
+	}
+});
+
+test("arm accepts a block-style verify gate", async () => {
+	const { agentRoot, contextsRoot, refineRoot, cleanup } = roots();
+	try {
+		const p: Proposal = {
+			kind: "rule",
+			name: "block-gate",
+			title: "Gate written as a YAML block",
+			evidence: "e",
+			files: { "block-gate.md": '---\nname: block-gate\ncondition: ["^bash\\\\n[\\\\s\\\\S]*needle"]\nscope: [tool]\nverify:\n  type: noul\n  instructions: "Really the needle?"\n  threshold: 0.7\n  onFail: suppress\n---\nBody\n' },
+		};
+		await stageProposal(refineRoot, p, { ...meta, kind: "rule", name: p.name, title: p.title, evidence: p.evidence, files: p.files });
+		const [item] = await listStaged(refineRoot);
+		const armed = await armProposal({ agentRoot, contextsRoot, refineRoot, item, timestamp: "block-gate" });
+		assert.equal(armed.ok, true, armed.ok ? "" : armed.reason);
+		assert.match(readFileSync(join(agentRoot, "rules", "block-gate.md"), "utf8"), /threshold: 0.7/);
+	} finally {
+		cleanup();
+	}
+});

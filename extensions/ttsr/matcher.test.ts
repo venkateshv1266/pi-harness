@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { initAstGrep, matchAstRules, matchRules, parseRuleSource } from "./matcher.ts";
+import { droppedFrontmatterKeys, initAstGrep, matchAstRules, matchRules, parseRuleSource } from "./matcher.ts";
 
 const rule = (frontmatter: string): string => `---\n${frontmatter}\n---\n\nReminder body.\n`;
 
@@ -74,4 +74,55 @@ test("matchRules is pure across repeated calls", () => {
 	const second = matchRules([parsed], "hit", "text").map((r) => r.name);
 	assert.deepEqual(first, ["demo"]);
 	assert.deepEqual(second, first);
+});
+
+test("block-style verify mapping is parsed, not dropped", () => {
+	const parsed = parseRuleSource(
+		rule('name: demo\ncondition: ["x"]\nscope: [tool]\nverify:\n  type: noul\n  instructions: "Is this really x?"\n  threshold: 0.75\n  minConfidence: 0.5\n  onFail: suppress'),
+		"demo.md",
+	);
+	assert.ok(parsed);
+	assert.ok(parsed.verify);
+	assert.equal(parsed.verify.threshold, 0.75);
+	assert.equal(parsed.verify.minConfidence, 0.5);
+	assert.equal(parsed.verify.onFail, "suppress");
+	assert.equal(parsed.verify.instructions, "Is this really x?");
+});
+
+test("flow mapping with unquoted keys is parsed, not dropped", () => {
+	const parsed = parseRuleSource(
+		rule('name: demo\ncondition: ["x"]\nscope: [tool]\nverify: {type: noul, instructions: "Really x, not y?", threshold: 0.8, onFail: fire}'),
+		"demo.md",
+	);
+	assert.ok(parsed?.verify);
+	assert.equal(parsed.verify.type, "noul");
+	assert.equal(parsed.verify.threshold, 0.8);
+	assert.equal(parsed.verify.onFail, "fire");
+});
+
+test("block-style condition list and folded scalar are parsed", () => {
+	const parsed = parseRuleSource(
+		rule('name: demo\ncondition:\n  - "alpha"\n  - "beta"\nscope: [text]\nverify:\n  type: noul\n  instructions: >\n    Fires only when alpha\n    or beta is really meant.\n  threshold: 0.7'),
+		"demo.md",
+	);
+	assert.ok(parsed);
+	assert.equal(parsed.conditions.length, 2);
+	assert.equal(matchRules([parsed], "say beta", "text").length, 1);
+	assert.equal(parsed.verify?.instructions, "Fires only when alpha or beta is really meant.");
+});
+
+test("droppedFrontmatterKeys names a gate or trigger the parse lost", () => {
+	const good = parseRuleSource(rule('name: demo\ncondition: ["x"]\nverify:\n  type: noul\n  instructions: "q?"\n  threshold: 0.7'), "demo.md");
+	assert.ok(good);
+	assert.deepEqual(droppedFrontmatterKeys(rule('name: demo\ncondition: ["x"]\nverify:\n  type: noul\n  instructions: "q?"\n  threshold: 0.7'), good), []);
+	const dead = parseRuleSource(rule('name: demo\ncondition: ["x"]\nverify:\n  - not\n  - a mapping'), "demo.md");
+	assert.ok(dead);
+	assert.deepEqual(droppedFrontmatterKeys(rule('name: demo\ncondition: ["x"]\nverify:\n  - not\n  - a mapping'), dead), ["verify"]);
+});
+
+test("PCRE-style inline flags compile instead of killing the rule", () => {
+	const parsed = parseRuleSource(rule('name: demo\ncondition: ["(?i)good catch"]\nscope: [text]'), "demo.md");
+	assert.ok(parsed);
+	assert.equal(parsed.conditions.length, 1);
+	assert.equal(matchRules([parsed], "Good Catch!", "text").length, 1);
 });

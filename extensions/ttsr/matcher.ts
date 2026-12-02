@@ -96,14 +96,132 @@ export interface Rule {
 
 // ─── Frontmatter parsing ─────────────────────────────────────────────────
 
-function parseFrontmatter(text: string): Record<string, unknown> {
-	const out: Record<string, unknown> = {};
-	for (const line of text.split("\n")) {
-		const mm = line.match(/^([A-Za-z_][\w-]*)\s*:\s*(.*)$/);
-		if (!mm) continue;
-		out[mm[1]] = parseScalar(mm[2]);
+const indentOf = (line: string): number => line.length - line.trimStart().length;
+
+/** Next non-blank, non-comment line after `i`, or null. */
+function nextMeaningful(lines: string[], i: number): string | null {
+	for (let j = i + 1; j < lines.length; j++) {
+		const t = lines[j].trim();
+		if (t && !t.startsWith("#")) return lines[j];
 	}
+	return null;
+}
+
+/**
+ * Frontmatter is a YAML subset, not flat key: value: a block-style `verify:`
+ * mapping, a `- item` list, or a `|`/`>` scalar must nest under its key. A flat
+ * line parser drops those silently, which disarms a rule's gate without a word.
+ * `yaml` is not used here: rule conditions are raw regexes with single-backslash
+ * escapes (`\bgit\s+`) that YAML double-quoted parsing would reject.
+ */
+function parseFrontmatter(text: string): Record<string, unknown> {
+	const lines = text.split("\n");
+	const root: Record<string, unknown> = {};
+	// A frame is one open container and the indent of the key that opened it;
+	// a line indented no deeper than that key closes it.
+	const stack: Array<{ indent: number; node: Record<string, unknown> | unknown[] }> = [{ indent: -1, node: root }];
+
+	for (let i = 0; i < lines.length; i++) {
+		const line = lines[i];
+		const trimmed = line.trim();
+		if (!trimmed || trimmed.startsWith("#")) continue;
+		const indent = indentOf(line);
+		while (stack.length > 1 && indent <= stack[stack.length - 1].indent) stack.pop();
+		const parent = stack[stack.length - 1].node;
+
+		const item = trimmed.match(/^-\s+(.*)$/);
+		if (item) {
+			if (Array.isArray(parent)) parent.push(parseScalar(item[1]));
+			continue;
+		}
+
+		const mm = trimmed.match(/^([A-Za-z_][\w-]*)\s*:\s*(.*)$/);
+		if (!mm || Array.isArray(parent)) continue;
+		const key = mm[1];
+		const raw = mm[2].trim();
+
+		if (/^[|>][-+]?$/.test(raw)) {
+			const block: string[] = [];
+			let j = i + 1;
+			for (; j < lines.length; j++) {
+				if (!lines[j].trim()) { block.push(""); continue; }
+				if (indentOf(lines[j]) <= indent) break;
+				block.push(lines[j].trim());
+			}
+			i = j - 1;
+			parent[key] = (raw.startsWith(">") ? block.join(" ") : block.join("\n")).trim();
+			continue;
+		}
+
+		if (raw === "") {
+			const next = nextMeaningful(lines, i);
+			if (next && indentOf(next) > indent) {
+				const child: Record<string, unknown> | unknown[] = /^-\s+/.test(next.trim()) ? [] : {};
+				parent[key] = child;
+				stack.push({ indent, node: child });
+			} else parent[key] = "";
+			continue;
+		}
+
+		parent[key] = parseScalar(raw);
+	}
+	return root;
+}
+
+/** Split on `sep` at bracket depth 0, ignoring separators inside quotes. */
+function splitTopLevel(inner: string, sep: string): string[] {
+	const out: string[] = [];
+	let cur = "";
+	let depth = 0;
+	let q: string | null = null;
+	for (let i = 0; i < inner.length; i++) {
+		const c = inner[i];
+		if (q) {
+			cur += c;
+			if (c === "\\" && q === '"' && i + 1 < inner.length) { cur += inner[++i]; continue; }
+			if (c === q) q = null;
+			continue;
+		}
+		if (c === '"' || c === "'") { q = c; cur += c; continue; }
+		if (c === "{" || c === "[") depth++;
+		else if (c === "}" || c === "]") depth--;
+		else if (c === sep && depth === 0) { out.push(cur); cur = ""; continue; }
+		cur += c;
+	}
+	if (cur.trim()) out.push(cur);
 	return out;
+}
+
+/** Index of the first `:` at bracket depth 0, or -1. */
+function colonIndex(part: string): number {
+	let depth = 0;
+	let q: string | null = null;
+	for (let i = 0; i < part.length; i++) {
+		const c = part[i];
+		if (q) {
+			if (c === "\\" && q === '"') { i++; continue; }
+			if (c === q) q = null;
+			continue;
+		}
+		if (c === '"' || c === "'") { q = c; continue; }
+		if (c === "{" || c === "[") depth++;
+		else if (c === "}" || c === "]") depth--;
+		else if (c === ":" && depth === 0) return i;
+	}
+	return -1;
+}
+
+/** YAML flow mapping `{type: noul, threshold: 0.7}` — valid YAML, invalid JSON. */
+function parseFlowMapping(inner: string): Record<string, unknown> | null {
+	const out: Record<string, unknown> = {};
+	for (const part of splitTopLevel(inner, ",")) {
+		const idx = colonIndex(part);
+		if (idx < 0) return null;
+		const key = stripQuotes(part.slice(0, idx).trim());
+		if (!key) return null;
+		out[key] = parseScalar(part.slice(idx + 1));
+	}
+	return Object.keys(out).length ? out : null;
 }
 
 function parseScalar(v: string): unknown {
@@ -111,8 +229,11 @@ function parseScalar(v: string): unknown {
 	if (v === "") return "";
 	if (v === "true" || v === "yes") return true;
 	if (v === "false" || v === "no") return false;
+	if (/^-?\d+(?:\.\d+)?$/.test(v)) return Number(v);
 	if (v.startsWith("{") && v.endsWith("}")) {
-		try { return JSON.parse(v) as unknown; } catch { /* expected: non-JSON scalar falls through as raw string */ }
+		try { return JSON.parse(v) as unknown; } catch { /* YAML flow mapping with unquoted keys */ }
+		const flow = parseFlowMapping(v.slice(1, -1));
+		if (flow) return flow;
 	}
 	if (v.startsWith("[") && v.endsWith("]")) {
 		const inner = v.slice(1, -1).trim();
@@ -186,7 +307,12 @@ function toGlobList(v: unknown): string[] | null {
 }
 
 function safeRegex(src: string, flags = ""): RegExp | null {
-	try { return new RegExp(src, flags); } catch { return null; }
+	// PCRE-style leading inline flags (`(?i)foo`) are not valid JS syntax; folding
+	// them into RegExp flags keeps the rule armed instead of dropping it.
+	const inline = src.match(/^\(\?([a-z]+)\)/);
+	const pattern = inline ? src.slice(inline[0].length) : src;
+	const merged = inline ? [...new Set(flags + [...inline[1]].filter((c) => "imsu".includes(c)).join(""))].join("") : flags;
+	try { return new RegExp(pattern, merged); } catch { return null; }
 }
 
 function parseRepeat(v: unknown): Rule["repeat"] {
@@ -252,6 +378,30 @@ export function parseRuleSource(raw: string, file: string): Rule | null {
 	const flags = typeof fm.flags === "string" ? fm.flags : "";
 
 	return { name, bucket, conditions, astConditions, scope, globs, coveredBy, interrupt, repeat, description, verify, body, file, flags };
+}
+
+/**
+ * Keys the rule's behaviour depends on that the frontmatter declared but the
+ * parse did not yield: a dropped `condition` disarms the rule, a dropped
+ * `verify` disarms its gate. Loaders surface these instead of failing silent.
+ */
+export function droppedFrontmatterKeys(raw: string, rule: Rule): string[] {
+	const m = raw.match(/^---\n([\s\S]*?)\n---/);
+	if (!m) return [];
+	const declared = new Set<string>();
+	for (const line of m[1].split("\n")) {
+		const mm = line.match(/^([A-Za-z_][\w-]*)\s*:/);
+		if (mm) declared.add(mm[1]);
+	}
+	const dropped: string[] = [];
+	if (declared.has("verify") && !rule.verify) dropped.push("verify");
+	if ((declared.has("condition") || declared.has("ttsrTrigger") || declared.has("ttsr_trigger")) && rule.conditions.length === 0) {
+		dropped.push("condition");
+	}
+	if ((declared.has("astCondition") || declared.has("ast_condition")) && rule.astConditions.length === 0) {
+		dropped.push("astCondition");
+	}
+	return dropped;
 }
 
 // ─── Matching ────────────────────────────────────────────────────────────

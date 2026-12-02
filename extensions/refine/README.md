@@ -21,7 +21,7 @@
 
 | Kind | Bundle | Arms into | Gate |
 |---|---|---|---|
-| `rule` | `<name>.md` with TTSR frontmatter (`condition` or `astCondition`) | `~/.pi/agent/rules/` | evidence / trigger / novelty floors |
+| `rule` | `<name>.md` with TTSR frontmatter (`condition` or `astCondition`) | `~/.pi/agent/rules/` | evidence / trigger / novelty floors; arming re-parses the file with ttsr's own matcher and refuses one whose `condition`/`astCondition`/`verify` would be dropped |
 | `note` | `<name>.md` | `refine/notes/` (passive record) | evidence / novelty; weakest-link ≥ threshold |
 | `context` | `<name>.md` + `entry.yaml` (registry fragment) | `~/.pi/contexts/<name>.md` + `~/.pi/contexts/entries/<name>.yaml` (where the ttsr registry reads them) | evidence / trigger precision / novelty |
 | `agent` | `<name>.md` with `name`, `description`, optional `tools`/`model`/`thinking` | `~/.pi/agent/agents/` | evidence / role fit / novelty |

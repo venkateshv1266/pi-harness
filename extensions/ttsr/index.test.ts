@@ -170,6 +170,31 @@ const engineFactory = (await import("./index.ts")).default as unknown as EngineF
 	check((res as { block?: boolean } | undefined)?.block === true, "root: tool-scope rule must still block");
 }
 
+// A rule that declares a gate or trigger the parser cannot read must say so at
+// load time instead of running disarmed (2026-12-02: a block-style `verify:` was
+// silently dropped, so the rule hard-fired and blocked a file write).
+fs.writeFileSync(
+	path.join(rulesDir, "dead-gate.md"),
+	`---\nname: dead-gate\ncondition: ["DEAD-GATE"]\nscope: [tool]\nverify:\n  - not\n  - a mapping\n---\n\nfixture\n`,
+);
+fs.writeFileSync(
+	path.join(rulesDir, "broken-regex.md"),
+	`---\nname: broken-regex\ncondition: ["(?P<oops>x)"]\nscope: [text]\n---\n\nfixture\n`,
+);
+{
+	const notes: string[] = [];
+	const ctx = {
+		...makeCtx().ctx,
+		hasUI: true,
+		ui: { notify: (msg: string) => { notes.push(msg); }, setStatus: () => {} },
+	};
+	const { pi, handlers } = makeFakePi();
+	await engineFactory(pi);
+	for (const h of handlers["session_start"] ?? []) await h({}, ctx);
+	check(notes.some((n) => n.includes("dead-gate.md") && n.includes("verify")), `load must warn about a dropped verify gate (got ${JSON.stringify(notes)})`);
+	check(notes.some((n) => n.includes("broken-regex.md")), `load must warn about an uncompilable condition (got ${JSON.stringify(notes)})`);
+}
+
 fs.rmSync(root, { recursive: true, force: true });
 if (fail) {
 	say(`CHILD-POLICY TESTS: ${fail} failure(s)`);

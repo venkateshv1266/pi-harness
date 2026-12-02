@@ -61,6 +61,14 @@ Rule body — the reminder injected on match.
 Legacy aliases: `ttsrTrigger`/`ttsr_trigger` → `condition`; `ast_condition` → `astCondition`;
 `covered_by` → `coveredBy`.
 
+Values may be written inline (`condition: ["a", "b"]`) or as YAML blocks — a
+nested `verify:` mapping, a `- item` list, or a `|`/`>` scalar. Flow mappings
+with unquoted keys (`verify: {type: noul, ...}`) parse too. A leading PCRE-style
+`(?i)` folds into RegExp flags. Whatever the shape, a `condition`/`astCondition`
+that compiles to nothing, or a `verify` that does not parse, is reported at load
+(`ttsr: <file>: dropped frontmatter verify — rule is disarmed`) instead of
+running half-armed.
+
 `coveredBy` (globs) silences a rule while a matching doc has been read this
 session and is unchanged since: the doc states what the rule body repeats, so
 the reminder is noise. Coverage is decided in `canFire` — before the verify gate

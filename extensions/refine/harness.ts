@@ -34,6 +34,7 @@ import {
 	type StagedManifest,
 } from "../../utils/harness-surface.ts";
 import { runExtensionGate, type ExtensionGateResult } from "./extension-gate.ts";
+import { droppedFrontmatterKeys, parseRuleSource } from "../ttsr/matcher.ts";
 import { synthesizeFragmentRules } from "../ttsr/registry.ts";
 
 export type Proposal = {
@@ -566,8 +567,16 @@ export async function armProposal({ agentRoot, contextsRoot, refineRoot, item, t
 		const target = join(agentRoot, "rules", `${item.name}.md`);
 		const blocked = checkFree([target]);
 		if (blocked) return { ok: false, reason: blocked };
+		const content = item.content.endsWith("\n") ? item.content : `${item.content}\n`;
+		// A drafted rule that loses its trigger or its gate loads disarmed; refuse it
+		// here rather than shipping a rule that never fires (or always hard-fires).
+		const parsed = parseRuleSource(content, target);
+		if (!parsed) return { ok: false, reason: "rule frontmatter did not parse" };
+		if (parsed.bucket !== "ttsr") return { ok: false, reason: "rule declares no condition/astCondition — it would never fire" };
+		const dropped = droppedFrontmatterKeys(content, parsed);
+		if (dropped.length) return { ok: false, reason: `frontmatter ${dropped.join(", ")} would be dropped by the parser` };
 		await mkdir(dirname(target), { recursive: true });
-		await writeFile(target, item.content.endsWith("\n") ? item.content : `${item.content}\n`, "utf8");
+		await writeFile(target, content, "utf8");
 		armed.push({ target });
 	} else if (item.kind === "note") {
 		const target = join(refineRoot, "notes", `${item.name}.md`);
