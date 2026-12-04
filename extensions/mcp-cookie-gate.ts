@@ -2,12 +2,16 @@
  * MCP Cookie Gate
  *
  * Ports the pre-call auth hooks of the former mcp-bridge extension onto pi's
- * built-in MCP support: before any mcp__<grafana-*> or mcp__<redash-*> tool
- * call, runs the matching check-*-cookies.sh hook, which validates SSO cookies
- * and triggers browser re-auth when they expired. mcp__<snowflake-*> calls are
- * gated on the OAuth tokens in ~/.pi/agent/mcp-auth.json instead; the hook runs
- * `pi mcp login` when they are missing or expired (Snowflake issues no refresh
- * token, so pi cannot auto-refresh). Non-zero exit blocks the call.
+ * built-in MCP support: before a tool call on a gated server, runs the matching
+ * check-*-cookies.sh hook, which validates SSO cookies and triggers browser
+ * re-auth when they expired. mcp__<snowflake-*> calls are gated on the OAuth
+ * tokens in ~/.pi/agent/mcp-auth.json instead; the hook runs `pi mcp login`
+ * when they are missing or expired (Snowflake issues no refresh token, so pi
+ * cannot auto-refresh). Non-zero exit blocks the call.
+ *
+ * Keys are exact server names or name prefixes. Cookie hooks belong to stdio
+ * wrappers only: an http server that pi signs into over OAuth is already
+ * nudged by its own 401, and gating it on a stale cookie file would block it.
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -19,15 +23,28 @@ import path from "node:path";
 const MCP_SERVERS_ROOT =
 	process.env.MCP_SERVERS_ROOT || path.join(os.homedir(), "mcp-servers");
 
-/** Per-server auth hooks, keyed by server-name prefix. */
+/** Auth hooks, keyed by exact server name or server-name prefix. */
 const AUTH_HOOKS: Record<string, string> = {
-	"grafana-": path.join(MCP_SERVERS_ROOT, "grafana-mcp", "check-grafana-cookies.sh"),
+	"grafana-prod-local": path.join(MCP_SERVERS_ROOT, "grafana-mcp", "check-grafana-cookies.sh"),
+	"grafana-test-local": path.join(MCP_SERVERS_ROOT, "grafana-mcp", "check-grafana-cookies.sh"),
 	"redash-": path.join(MCP_SERVERS_ROOT, "redash-mcp", "check-redash-cookies.sh"),
 	"snowflake-": path.join(MCP_SERVERS_ROOT, "snowflake-mcp", "check-snowflake-token.sh"),
 };
 
 /** Hook must exit 0 within this budget; the SSO re-auth flow lives inside it. */
 const HOOK_TIMEOUT_MS = 120_000;
+
+/**
+ * Exact name wins over a prefix, so a brand's cookie hook cannot gate a server
+ * that moved to OAuth under the bare brand name.
+ */
+export function resolveHookKey(
+	serverName: string,
+	hooks: Record<string, string>,
+): string | undefined {
+	if (Object.hasOwn(hooks, serverName)) return serverName;
+	return Object.keys(hooks).find((p) => serverName.startsWith(p));
+}
 
 /** Per-prefix budget overrides; a snowflake sign-in (`pi mcp login --timeout 300`) outlives the default. */
 const HOOK_TIMEOUT_OVERRIDES: Record<string, number> = {
@@ -156,15 +173,15 @@ export default function (pi: ExtensionAPI) {
 		if (parts.length < 3 || !parts[1]) return;
 		// pi >= 0.99.2 sanitizes MCP server "-" to "_" in tool names; map back to the mcp.json key.
 		const serverName = parts[1].replace(/_/g, "-");
-		const prefix = Object.keys(AUTH_HOOKS).find((p) => serverName.startsWith(p));
-		if (!prefix) return;
+		const key = resolveHookKey(serverName, AUTH_HOOKS);
+		if (!key) return;
 
 		if (ctx.hasUI) ctx.ui.notify(`mcp-cookie-gate: auth check for ${serverName}…`, "info");
 		const auth = await runHook(
-			AUTH_HOOKS[prefix],
+			AUTH_HOOKS[key],
 			toolName,
 			servers[serverName]?.env,
-			HOOK_TIMEOUT_OVERRIDES[prefix] ?? HOOK_TIMEOUT_MS,
+			HOOK_TIMEOUT_OVERRIDES[key] ?? HOOK_TIMEOUT_MS,
 		);
 		if (!auth.ok) {
 			return {

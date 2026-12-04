@@ -67,13 +67,29 @@ Other values: `deferred` (declared on demand via `tool_search`), `hidden`.
 - Dynamic client registration is the default. For servers that need a
   pre-registered client: `oauth: { clientId, clientSecret, callbackPort,
   callbackUrl, scope, clientName }`. `callbackUrl` is sent exactly as written.
+- Prefer a remote `type: http` MCP endpoint over a stdio wrapper that scrapes
+  browser cookies: the sign-in is one browser round-trip and the tokens refresh
+  themselves. Reuse the already-registered `clientId` and redirect port when one
+  exists, since the authorization server only accepts the exact redirect URIs
+  registered for that client.
+- Set `callbackUrl`, not `callbackPort`, when the registered redirect uses
+  `localhost`. `callbackPort` alone builds `http://127.0.0.1:<port>/callback`,
+  which Keycloak rejects as an invalid redirect URI even though it is the same
+  loopback address. Probe before committing: an authorize request with a
+  registered URI answers `303` (to the login form), an unregistered one `400`.
+- With a realm that blocks anonymous dynamic registration (`insufficient_scope`,
+  "Host not trusted"), `clientId` is mandatory — there is no self-service DCR.
 
-## Cookie-gate auth hooks (grafana-\*/redash-\*/snowflake-\*)
+## Cookie-gate auth hooks (legacy-stdio-grafana-\*/redash-\*/snowflake-\*)
 
-The `mcp-cookie-gate` extension runs a pre-call hook before every
-`mcp__<grafana-*>`, `mcp__<redash-*>`, or `mcp__<snowflake-*>` tool call. The
-grafana/redash hooks validate SSO cookies and launch browser re-auth when they
-expired; the snowflake hook validates the OAuth tokens in
+The `mcp-cookie-gate` extension runs a pre-call hook before a tool call on a
+gated server. Cookie hooks belong to stdio wrappers only — an `http` server pi
+signs into over OAuth is already nudged by its own 401, and gating it on a stale
+cookie file would block calls on a server that no longer reads that file. That
+is why the Grafana hooks below are keyed by the exact names of the legacy stdio
+servers rather than by a `grafana-` prefix. The cookie hooks validate SSO
+cookies and launch browser re-auth when they expired; the snowflake hook
+validates the OAuth tokens in
 `~/.pi/agent/mcp-auth.json` and runs `pi mcp login` when they are missing or
 expired (Snowflake issues no refresh token, so pi cannot always auto-refresh;
 `pi mcp login` tries the stored refresh token first and opens the browser only
@@ -81,13 +97,18 @@ when that is impossible). A non-zero exit blocks the call and surfaces the
 hook output. Hook scripts live under `$MCP_SERVERS_ROOT` (default
 `~/mcp-servers`):
 
-| Server name starts with | Hook script | Server env it reads |
-|---|---|---|
-| `grafana-` | `grafana-mcp/check-grafana-cookies.sh` | `GRAFANA_URL`, `GRAFANA_COOKIE_FILE` |
-| `redash-` | `redash-mcp/check-redash-cookies.sh` | `REDASH_URL`, `REDASH_COOKIE_FILE` |
-| `snowflake-` | `snowflake-mcp/check-snowflake-token.sh` | none (reads `~/.pi/agent/mcp-auth.json`) |
+`AUTH_HOOKS` keys match the exact server name first, then fall back to a prefix.
 
-- Adding another Grafana/Redash instance: name it `<brand>-<env>` and put the
+| Server name | Hook script | Server env it reads |
+|---|---|---|
+| `grafana-prod-local`, `grafana-test-local` (exact) | `grafana-mcp/check-grafana-cookies.sh` | `GRAFANA_URL`, `GRAFANA_COOKIE_FILE` |
+| `redash-` (prefix) | `redash-mcp/check-redash-cookies.sh` | `REDASH_URL`, `REDASH_COOKIE_FILE` |
+| `snowflake-` (prefix) | `snowflake-mcp/check-snowflake-token.sh` | none (reads `~/.pi/agent/mcp-auth.json`) |
+
+- Moving a server from a cookie-jar stdio wrapper to a remote OAuth endpoint:
+  rename the wrapper `<brand>-<env>-local`, disable it, and point the gate at the
+  new exact name — a bare `grafana-` prefix would otherwise gate the OAuth entry.
+- Adding another cookie-jar Redash instance: name it `redash-<env>` and put the
   URL + cookie file in the server's `env` — the hook applies automatically.
 - Adding another Snowflake instance: name it `snowflake-<env>` — the hook
   resolves its `mcp-auth.json` entry from the tool name automatically.
