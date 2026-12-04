@@ -26,6 +26,7 @@ import {
 	CONFIG_DIR_NAME,
 	type ExtensionAPI,
 	getAgentDir,
+	type UsageRecord,
 	withFileMutationQueue,
 } from "@earendil-works/pi-coding-agent";
 import { Type, type Static } from "typebox";
@@ -174,6 +175,13 @@ function makeAgentId(agent: string, index: number, duplicateCount: number): stri
 	return duplicateCount > 1 ? `${agent}-${index + 1}` : agent;
 }
 
+let usageSink: ((record: UsageRecord) => void) | undefined;
+
+/** Child runs use `--no-session`, so their spend reaches the footer only if the parent records it. */
+function recordChildUsage(record: UsageRecord): void {
+	usageSink?.(record);
+}
+
 async function runSingleAgent(
 	defaultCwd: string,
 	agents: AgentConfig[],
@@ -312,19 +320,24 @@ async function runSingleAgent(
 
 					if (msg.role === "assistant") {
 						currentResult.usage.turns++;
-						const usage = (msg as any).usage;
-						if (usage) {
-							currentResult.usage.input += usage.input || 0;
-							currentResult.usage.output += usage.output || 0;
-							currentResult.usage.cacheRead += usage.cacheRead || 0;
-							currentResult.usage.cacheWrite += usage.cacheWrite || 0;
-							currentResult.usage.cost += usage.cost?.total || 0;
-							currentResult.usage.contextTokens = usage.totalTokens || 0;
-						}
+						const usage = msg.usage;
+						currentResult.usage.input += usage.input || 0;
+						currentResult.usage.output += usage.output || 0;
+						currentResult.usage.cacheRead += usage.cacheRead || 0;
+						currentResult.usage.cacheWrite += usage.cacheWrite || 0;
+						currentResult.usage.cost += usage.cost?.total || 0;
+						currentResult.usage.contextTokens = usage.totalTokens || 0;
+						recordChildUsage({
+							kind: "subagent",
+							provider: msg.provider,
+							model: msg.model,
+							usage,
+							note: `subagent ${agentName}`,
+						});
 						// Child-reported model wins: the router may reroute after spawn.
-						if ((msg as any).model) currentResult.model = (msg as any).model;
-						if ((msg as any).stopReason) currentResult.stopReason = (msg as any).stopReason;
-						if ((msg as any).errorMessage) currentResult.errorMessage = (msg as any).errorMessage;
+						if (msg.model) currentResult.model = msg.model;
+						if (msg.stopReason) currentResult.stopReason = msg.stopReason;
+						if (msg.errorMessage) currentResult.errorMessage = msg.errorMessage;
 					}
 					emitUpdate();
 				}
@@ -755,6 +768,10 @@ export async function executeSubagent(
 }
 
 export default function (pi: ExtensionAPI) {
+	usageSink = (record) => {
+		if (typeof pi.appendUsage === "function") pi.appendUsage(record);
+	};
+
 	const regDiscovery = discoverAgents(process.cwd(), "both");
 	const userRoster =
 		regDiscovery.agents

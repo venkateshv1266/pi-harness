@@ -35,7 +35,7 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, UsageRecord } from "@earendil-works/pi-coding-agent";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { Message } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
@@ -45,6 +45,7 @@ import {
 	discoverAgents,
 	formatOutputSchemaPrompt,
 } from "../subagent/agents.ts";
+import { childUsage } from "../../utils/child-usage.ts";
 import { resolveModelRole } from "../../utils/model-role.ts";
 import { getPiInvocation } from "../subagent/index.ts";
 import {
@@ -83,7 +84,14 @@ interface RpcUsage {
 	cacheRead?: number;
 	cacheWrite?: number;
 	totalTokens?: number;
-	cost?: { total?: number };
+	cost?: {
+		input?: number;
+		output?: number;
+		cacheRead?: number;
+		cacheWrite?: number;
+		total?: number;
+		totalFromProvider?: boolean;
+	};
 }
 
 interface RpcMessage {
@@ -91,7 +99,15 @@ interface RpcMessage {
 	content?: Array<{ type?: string; text?: string }>;
 	usage?: RpcUsage;
 	stopReason?: string;
+	provider?: string;
 	model?: string;
+}
+
+let usageSink: ((record: UsageRecord) => void) | undefined;
+
+/** Children run in their own session dir, so their spend reaches the footer only if the parent records it. */
+function recordChildUsage(record: UsageRecord): void {
+	usageSink?.(record);
 }
 
 interface RegistryEntry {
@@ -447,6 +463,15 @@ function handleChildLine(child: LiveChild, line: string): void {
 			if (msg.model) {
 				child.view.model = msg.model;
 				child.entry.model = msg.model;
+			}
+			if (msg.usage) {
+				recordChildUsage({
+					kind: "subagent",
+					provider: msg.provider ?? "unknown",
+					model: msg.model ?? child.entry.model ?? "unknown",
+					usage: childUsage(msg.usage),
+					note: `persistent-subagent ${child.entry.name}`,
+				});
 			}
 			const run = child.currentRun;
 			if (run) {
@@ -1087,6 +1112,10 @@ function killScopeChildren(ctx: { sessionManager: { getSessionFile(): string | u
 }
 
 export default function (pi: ExtensionAPI) {
+	usageSink = (record) => {
+		if (typeof pi.appendUsage === "function") pi.appendUsage(record);
+	};
+
 	ensureReaper();
 
 	// A print/one-shot process exits after one run, and live children would hold

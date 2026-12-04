@@ -116,6 +116,10 @@ kills the child the same way (5 s before `SIGKILL`).
 collect messages, cumulative usage (input/output, cache read/write, cost,
 context tokens, turns), and stop reasons. A model reported by the child
 overrides the requested one, since the model router may reroute after spawn.
+Because children run with `--no-session`, their usage is also recorded on the
+parent with `pi.appendUsage({ kind: "subagent" })`, so the footer cost and
+session totals include delegated work. On pi older than 1.8 that call is
+skipped.
 `subagent` calls made by children are captured and rendered as nested rows in
 the parent's widget.
 

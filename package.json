@@ -15,7 +15,7 @@
     "check:manifest": "node --test tests/harness-manifest.test.ts",
     "check:deps": "node scripts/check-vendored-deps.mjs",
     "check:models": "node scripts/check-models.mjs",
-    "check:upgrade": "npm run check:deps && npm run check:models",
+    "check:upgrade": "npm run check:deps; d=$?; npm run check:models; m=$?; [ $d -eq 0 ] && [ $m -eq 0 ]",
     "install:deps": "npm install --prefix extensions/jev-memory --no-fund --no-audit && npm install --prefix extensions/ttsr --no-fund --no-audit && npm install --prefix extensions/subagent --no-fund --no-audit && npm install --prefix extensions/persistent-subagent --no-fund --no-audit"
   },
   "devDependencies": {

@@ -130,6 +130,13 @@ brief, session dir, pid) immediately; the hint line on the receipt points at
 resumed child already carries them in its session. The child's reported model
 wins over the configured one, since the router may reroute after spawn.
 
+**Accounting.** Each child's assistant messages carry the same usage pi
+reports for its own calls, and the parent records them with
+`pi.appendUsage({ kind: "subagent" })`. Child spend therefore shows up in the
+footer cost and the session totals even though every child keeps its own
+session directory. On pi older than 1.8 the call is skipped and only the
+per-run cost in the tool output is available.
+
 **Idle unload and resume.** A background reaper SIGTERMs non-streaming
 children whose `lastActiveAt` (set at spawn, updated when a run settles) is
 older than 30 minutes, escalating to SIGKILL after 3 s. The next

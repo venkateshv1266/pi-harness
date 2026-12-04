@@ -19,6 +19,8 @@ pi's built-in MCP support connects servers from `~/.pi/agent/mcp.json` (user-lev
 
 ```jsonc
 {
+  // Editor validation and completion; pi ignores unknown top-level keys.
+  "$schema": "https://pi.dev/schemas/mcp.schema.json",
   "mcpServers": {
     // stdio: command is one executable, args its arguments (not a shell string)
     "my-local-server": {
