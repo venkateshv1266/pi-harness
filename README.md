@@ -108,7 +108,7 @@ overwrite stay on disk (`.bak.<timestamp>`). Your own rules, agents, and extensi
   Without them those extensions stay inert; the rest of the harness is unaffected.
 - **YubiKey alerts for Git in cmux and Orca** — `./scripts/install-yubikey-notifications.sh` wraps
   SSH and GPG so a hardware touch alerts. See [scripts/README.md](scripts/README.md).
-- **Web search keys** — optional. Without keys the tools fall back to DuckDuckGo and Jina Reader.
+- **Web search keys** — optional. Without keys the tools use Exa hosted MCP anonymously (rate-limited); `EXA_API_KEY`, `TAVILY_API_KEY`, and `BRAVE_SEARCH_API_KEY` are optional.
 - **Observatory** — `bun run extensions/observatory/server.ts` (or `/observatory`) serves a local
   dashboard over pi session and decision logs. It reads `~/.pi/agent`, so it only shows data you
   already have.

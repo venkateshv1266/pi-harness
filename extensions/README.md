@@ -49,7 +49,7 @@ New docs follow
 | [`rewind`](#rewind) | `/rewind` checkpoints edits and restores code and/or conversation to any prompt. |
 | [`summarize`](#summarize) | `/summarize [role]` scrollable summary overlay; `/summarize view` reopens the cached one. |
 | [`todo`](#todo) | `todo` tool + `/todos` — todo state persisted in session entries, not files. |
-| [`web-search`](#web-search) | `web_search` + `web_fetch` tools with keyless defaults (DuckDuckGo → Jina proxy fallback), optional Tavily/Brave. |
+| [`web-search`](#web-search) | `web_search` + `web_fetch` tools with keyless Exa MCP search default (anonymous, rate-limited), optional Exa/Tavily/Brave keys. |
 
 ---
 ## claude-compat
@@ -96,16 +96,16 @@ Blocks repo-targeting tool calls until the repo's nearest `AGENTS.md` has been r
 **Caveats** — Does not intercept user `!`/`!!` shell commands or paths hidden inside shell variables (literal assignments like `d=~/repo` are caught). No env or setting can disable it — removing the extension is the only off switch.
 ## web-search
 
-LLM-callable `web_search` and `web_fetch` tools with keyless default backends and a search fallback chain.
+LLM-callable `web_search` and `web_fetch` tools with keyless default Exa MCP search and a search fallback chain.
 
-**What it does** — Registers two tools the model can call: `web_search` returns ranked title/URL/snippet results; `web_fetch` returns a URL's content as clean markdown. Search backends are tried in order until one succeeds: Tavily if `TAVILY_API_KEY` is set, Brave if `BRAVE_SEARCH_API_KEY` is set, otherwise keyless DuckDuckGo HTML scraping with a Jina Reader proxy fallback (DDG serves anti-bot challenges to some egress IPs; Jina's egress is not blocked). Fetching goes through Jina Reader with a raw-fetch fallback. Notifies `Web search loaded (backend: <name>)` at session start.
+**What it does** — Registers two tools the model can call: `web_search` returns ranked title/URL/snippet results; `web_fetch` returns a URL's content as clean markdown. Search backends are tried in order until one succeeds: Tavily if `TAVILY_API_KEY` is set, Brave if `BRAVE_SEARCH_API_KEY` is set, otherwise the official [Exa hosted MCP](https://docs.exa.ai/reference/exa-mcp) (`web_search_exa`; [server](https://github.com/exa-labs/exa-mcp-server)), which works anonymously with rate limits. Optional `EXA_API_KEY` is sent as `x-api-key`. Fetching goes through Jina Reader with a raw-fetch fallback. Notifies `Web search loaded (backend: <name>)` at session start.
 
 **Commands and tools**
 
 | Tool | Params | Behavior |
 |---|---|---|
-| `web_search` | `query` (string), `max_results` (optional number, default 5, clamped 1–10) | Empty query → tool error. Requests time out at 15 s. Returns `Results (backend: <name>)` or `No results (backend: <name>)`. |
-| `web_fetch` | `url` (string, absolute http/https required) | Jina Reader (`https://r.jina.ai/<url>`, 30 s timeout); on failure retries a raw fetch + tag-stripped text (20 s timeout). Output truncated at 20 000 chars with a `[truncated at 20k chars]` note. |
+| `web_search` | `query` (string), `max_results` (optional number, default 5, clamped 1–10) | Empty query → tool error. Tavily/Brave requests time out at 15 s; Exa requests time out at 30 s. Returns `Results (backend: <name>)` or `No results (backend: <name>)`. Output capped at 20 000 chars with a `[truncated at 20k chars]` note. |
+| `web_fetch` | `url` (string, absolute http/https required) | Jina Reader (`https://r.jina.ai/<url>`, 30 s timeout); on HTTP or transport failure retries a raw fetch + tag-stripped text (20 s timeout). Output truncated at 20 000 chars with a `[truncated at 20k chars]` note. |
 
 **Configuration**
 
@@ -113,13 +113,14 @@ LLM-callable `web_search` and `web_fetch` tools with keyless default backends an
 |---|---|---|
 | `TAVILY_API_KEY` | unset | Tavily search (highest priority) |
 | `BRAVE_SEARCH_API_KEY` | unset | Brave search when Tavily unset |
-| (neither set) | — | DuckDuckGo HTML scraping, then Jina-proxied DuckDuckGo when DDG blocks the egress IP (no key) |
+| `EXA_API_KEY` | unset | Optional Exa key sent as `x-api-key`; anonymous Exa usage works without it but is rate-limited |
+| (none set) | — | Exa hosted MCP `web_search_exa` (anonymous, rate-limited) |
 
 No settings.json keys and no state files.
 
-**How it works** — Backends are re-evaluated per call from env and tried in order until one returns results; when all fail, the error lists each backend's failure. Direct DuckDuckGo results are regex-parsed from the HTML page; Jina-proxied results are parsed from the reader's markdown headings and snippet text. `uddg` redirect params are decoded to real URLs in both cases. Tool results render collapsed to a 5-line preview, expandable like the bash tool. Install as `extensions/web-search.ts` for auto-discovery.
+**How it works** — Backends are re-evaluated per call from env and tried in order until one returns results; when all fail, the error lists each backend's failure. Exa responses may be JSON or SSE JSON-RPC; records are parsed from `Title:`/`URL:`/`Highlights:` or `Text:` blocks, validated as http(s) URLs, deduplicated in rank order, and snippets are whitespace-normalized and capped at 600 chars. Rate-limit signals (HTTP 429 or `result._meta['ai.exa/rateLimited']`) surface as errors. Tool results render collapsed to a 5-line preview, expandable like the bash tool. Install as `extensions/web-search.ts` for auto-discovery.
 
-**Caveats** — DDG scraping (direct and Jina-proxied) depends on the page/markdown layout and can silently return no results after markup changes. The Jina proxy is rate-limited without an API key. Hard failures fall through to the next backend; the final error lists each backend's failure. Both tools cap output at 20 000 chars.
+**Caveats** — Anonymous Exa hosted MCP usage is rate-limited; retry later or set `EXA_API_KEY`, or configure Tavily/Brave. Hard failures fall through to the next backend; the final error lists each backend's failure. Both tools cap output at 20 000 chars. [pi-web-access](https://github.com/nicobailon/pi-web-access) was evaluated as an alternative but changes tool names/parameters and adds dependencies, so this extension preserves its existing tool contract with zero runtime dependencies.
 
 ## rewind
 

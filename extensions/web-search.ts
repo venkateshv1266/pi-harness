@@ -5,13 +5,9 @@
  *   - `web_search` : search the web and return titles + URLs + snippets
  *   - `web_fetch`  : fetch a URL and return its content as clean markdown
  *
- * Backends (tried in order until one succeeds):
- *   - Search: Tavily API if TAVILY_API_KEY is set, Brave Search API if
- *     BRAVE_SEARCH_API_KEY is set, otherwise DuckDuckGo HTML scraping with a
- *     Jina Reader proxy fallback (DDG serves anti-bot challenges to some
- *     egress IPs; Jina's egress is not).
- *   - Fetch : Jina Reader (https://r.jina.ai/) — free, no key, returns
- *     markdown. Falls back to a raw fetch + text extraction if Jina fails.
+ * Search backends (in order): Tavily / Brave when their API keys are set, then
+ * official Exa hosted MCP, which works anonymously (optional EXA_API_KEY).
+ * Fetch goes through Jina Reader with a raw-fetch fallback.
  *
  * Place this file in ~/.pi/agent/extensions/ for auto-discovery and hot-reload
  * via /reload.
@@ -118,20 +114,37 @@ interface SearchResult {
   snippet: string;
 }
 
+const EXA_MCP_URL = "https://mcp.exa.ai/mcp?tools=web_search_exa";
+const MAX_OUTPUT_CHARS = 20_000;
+const TRUNCATION_NOTE = "\n\n[truncated at 20k chars]";
+const MAX_SNIPPET_CHARS = 600;
+
+function abortError(signal: AbortSignal): Error {
+  const reason = signal.reason;
+  if (reason instanceof Error) return reason;
+  const err = new Error(reason === undefined ? "Aborted" : String(reason));
+  err.name = "AbortError";
+  return err;
+}
+
 /** Tiny fetch wrapper with timeout + abort support. */
 async function fetchText(
   url: string,
   opts: RequestInit & { timeoutMs?: number } = {},
   signal?: AbortSignal,
 ): Promise<{ status: number; text: string }> {
+  if (signal?.aborted) throw abortError(signal);
   const ctrl = new AbortController();
   const timeout = setTimeout(() => ctrl.abort(), opts.timeoutMs ?? 15_000);
   const onAbort = () => ctrl.abort();
-  signal?.addEventListener("abort", onAbort);
+  signal?.addEventListener("abort", onAbort, { once: true });
   try {
     const res = await fetch(url, { ...opts, signal: ctrl.signal });
     const text = await res.text();
     return { status: res.status, text };
+  } catch (err) {
+    if (signal?.aborted) throw abortError(signal);
+    throw err;
   } finally {
     clearTimeout(timeout);
     signal?.removeEventListener("abort", onAbort);
@@ -140,143 +153,250 @@ async function fetchText(
 
 /* --------------------------- Search backends --------------------------- */
 
-/** DuckDuckGo HTML scraping — free, no API key. */
-async function searchDuckDuckGo(
-  query: string,
-  maxResults: number,
-  signal?: AbortSignal,
-): Promise<SearchResult[]> {
-  const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`;
-  const { status, text } = await fetchText(
-    url,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/x-www-form-urlencoded",
-        "User-Agent":
-          "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
-      },
-      body: `q=${encodeURIComponent(query)}`,
-    },
-    signal,
-  );
-  if (status !== 200) {
-    throw new Error(`DuckDuckGo returned HTTP ${status}`);
-  }
-
-  const results: SearchResult[] = [];
-  // Each result block has a result__a (title+link) and a result__snippet.
-  const linkRe =
-    /<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/g;
-  const snippetRe =
-    /<a[^>]*class="result__snippet"[^>]*>([\s\S]*?)<\/a>/g;
-
-  const links: { url: string; title: string }[] = [];
-  let m: RegExpExecArray | null;
-  while ((m = linkRe.exec(text)) !== null) {
-    const rawHref = m[1];
-    const titleHtml = m[2];
-    const uddg = decodeUddg(rawHref);
-    if (!uddg) continue;
-    links.push({ url: uddg, title: stripTags(titleHtml).trim() });
-  }
-
-  const snippets: string[] = [];
-  while ((m = snippetRe.exec(text)) !== null) {
-    snippets.push(stripTags(m[1]).trim());
-  }
-
-  for (let i = 0; i < links.length && results.length < maxResults; i++) {
-    results.push({
-      title: links[i].title || links[i].url,
-      url: links[i].url,
-      snippet: snippets[i] ?? "",
-    });
-  }
-  return results;
+interface JsonObject {
+  [key: string]: unknown;
 }
 
-/** Extract the real URL from a DuckDuckGo redirect link (uddg query param). */
-function decodeUddg(href: string): string | undefined {
+function isObject(value: unknown): value is JsonObject {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function exaRateLimitError(): Error {
+  return new Error(
+    "Exa search rate limited (anonymous usage is limited); retry later or set EXA_API_KEY / TAVILY_API_KEY / BRAVE_SEARCH_API_KEY.",
+  );
+}
+
+function redactExaError(message: string): string {
+  const key = process.env.EXA_API_KEY;
+  const redacted = key ? message.replaceAll(key, "[redacted]") : message;
+  return redacted.slice(0, 300);
+}
+
+function parseExaSse(text: string): unknown {
+  let selected: JsonObject | undefined;
+  for (const block of text.replace(/\r\n?/g, "\n").split(/\n{2,}/)) {
+    const dataLines: string[] = [];
+    for (const line of block.split("\n")) {
+      if (!line.startsWith("data:")) continue;
+      let value = line.slice(5);
+      if (value.startsWith(" ")) value = value.slice(1);
+      dataLines.push(value);
+    }
+    if (dataLines.length === 0) continue;
+    const payload = dataLines.join("\n").trim();
+    if (!payload || payload === "[DONE]") continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(payload);
+    } catch (err) {
+      throw new Error("Exa returned malformed SSE data", { cause: err });
+    }
+    if (!isObject(parsed)) throw new Error("Exa returned malformed SSE response");
+    if (parsed.id === 1) selected = parsed;
+  }
+  if (!selected) {
+    throw new Error("Exa returned missing JSON-RPC response (id 1) in SSE stream");
+  }
+  return selected;
+}
+
+function parseExaEnvelope(text: string): JsonObject {
+  const trimmed = text.replace(/^\uFEFF/, "").trim();
+  if (!trimmed) throw new Error("Exa returned an empty response");
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch (err) {
+      throw new Error("Exa returned malformed JSON response", { cause: err });
+    }
+    if (!isObject(parsed)) throw new Error("Exa returned malformed JSON-RPC response");
+    return validateExaEnvelope(parsed);
+  }
+  return validateExaEnvelope(parseExaSse(trimmed));
+}
+
+function validateExaEnvelope(value: unknown): JsonObject {
+  if (!isObject(value)) throw new Error("Exa returned malformed JSON-RPC response");
+  if (value.error !== undefined && value.error !== null) return value;
+  if (value.id !== 1) {
+    throw new Error("Exa returned JSON-RPC response with missing id 1");
+  }
+  if (!isObject(value.result)) {
+    throw new Error("Exa returned malformed JSON-RPC response (missing result)");
+  }
+  return value;
+}
+
+function isExplicitNoResults(text: string): boolean {
+  const trimmed = text.trim();
+  return trimmed.length > 0 && trimmed.length <= 300 && /^(?:sorry,?\s+)?no\s+(?:search\s+)?results?\b/i.test(trimmed);
+}
+
+function parseHttpUrl(raw: string): { url: string; key: string } | undefined {
+  const candidate = raw.trim();
+  if (!candidate) return undefined;
   try {
-    const u = new URL(href, "https://duckduckgo.com/");
-    const uddg = u.searchParams.get("uddg");
-    if (uddg) return decodeURIComponent(uddg);
-    // Some results are direct links (sponsored, etc.) — keep as-is if absolute.
-    if (u.protocol.startsWith("http")) return u.href;
-    return undefined;
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return undefined;
+    return { url: candidate, key: parsed.href.replace(/\/$/, "") };
   } catch {
     return undefined;
   }
 }
 
-/**
- * DuckDuckGo results scraped through Jina Reader — fallback for networks
- * where DDG serves its anti-bot challenge to the machine's own egress IP.
- */
-async function searchDuckDuckGoViaJina(
-  query: string,
-  maxResults: number,
-  signal?: AbortSignal,
-): Promise<SearchResult[]> {
-  const url = `https://r.jina.ai/https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`;
-  const { status, text } = await fetchText(
-    url,
-    { headers: { Accept: "text/plain" }, timeoutMs: 30_000 },
-    signal,
-  );
-  if (status !== 200) {
-    throw new Error(`Jina-proxied DuckDuckGo returned HTTP ${status}`);
+function parseExaRecords(text: string): Array<{ title: string; url: string; snippet: string }> {
+  const lines = text.replace(/\r\n?/g, "\n").split("\n");
+  const starts: number[] = [];
+  for (let i = 0; i < lines.length - 1; i++) {
+    if (/^Title:[ \t]*/.test(lines[i]) && /^URL:[ \t]*/.test(lines[i + 1])) {
+      starts.push(i);
+    }
   }
-
-  const headingRe = /^##\s+\[([^\]]*)\]\((\S+?)(?:\s+"[^"]*")?\)\s*$/gm;
-  const headings: { title: string; href: string; start: number; end: number }[] = [];
-  let m: RegExpExecArray | null;
-  while ((m = headingRe.exec(text)) !== null) {
-    headings.push({
-      title: m[1].trim(),
-      href: m[2],
-      start: m.index,
-      end: headingRe.lastIndex,
+  const records: Array<{ title: string; url: string; snippet: string }> = [];
+  for (let s = 0; s < starts.length; s++) {
+    const start = starts[s];
+    const limit = starts[s + 1] ?? lines.length;
+    const title = lines[start].replace(/^Title:[ \t]*/, "").trim();
+    const url = lines[start + 1].replace(/^URL:[ \t]*/, "").trim();
+    let i = start + 2;
+    let bodyStart = -1;
+    let inlineBody = "";
+    while (i < limit) {
+      if (/^(Published|Author):[ \t]*/.test(lines[i])) {
+        i++;
+        continue;
+      }
+      const body = /^(Highlights|Text):[ \t]*(.*)$/.exec(lines[i]);
+      if (body) {
+        bodyStart = i;
+        inlineBody = body[2];
+      }
+      break;
+    }
+    if (bodyStart < 0) continue;
+    let bodyEnd = limit;
+    while (bodyEnd > bodyStart + 1) {
+      const last = lines[bodyEnd - 1].trim();
+      if (last === "" || last === "---") bodyEnd--;
+      else break;
+    }
+    records.push({
+      title,
+      url,
+      snippet: [inlineBody, ...lines.slice(bodyStart + 1, bodyEnd)].join("\n"),
     });
+  }
+  return records;
+}
+
+function extractExaSearchResults(response: JsonObject, maxResults: number): SearchResult[] {
+  const rpcError = response.error;
+  if (rpcError !== undefined && rpcError !== null) {
+    const message = isObject(rpcError) && typeof rpcError.message === "string" ? rpcError.message : "";
+    if (/rate.?limit/i.test(message)) throw exaRateLimitError();
+    const code = isObject(rpcError) && typeof rpcError.code === "number" ? ` (code ${rpcError.code})` : "";
+    const detail = message ? `: ${redactExaError(message)}` : "";
+    throw new Error(`Exa RPC error${code}${detail}`);
+  }
+  const result = response.result;
+  if (!isObject(result)) throw new Error("Exa returned malformed MCP result");
+  if (isObject(result._meta) && result._meta["ai.exa/rateLimited"] === true) {
+    throw exaRateLimitError();
+  }
+  if (result.isError === true) {
+    const texts = Array.isArray(result.content)
+      ? result.content
+          .filter((block): block is JsonObject => isObject(block) && block.type === "text" && typeof block.text === "string")
+          .map((block) => String(block.text).replace(/\s+/g, " ").trim())
+          .filter(Boolean)
+      : [];
+    const detail = texts.length ? `: ${redactExaError(texts.join(" | "))}` : "";
+    throw new Error(`Exa MCP error${detail}`);
+  }
+  if (!Array.isArray(result.content)) {
+    throw new Error("Exa returned malformed MCP result content");
   }
 
   const results: SearchResult[] = [];
   const seen = new Set<string>();
-  for (let i = 0; i < headings.length && results.length < maxResults; i++) {
-    const target = decodeUddg(headings[i].href);
-    if (!headings[i].title || !target) continue;
-    // Drop DDG-internal pages (nav links, the search page itself).
-    if (/duckduckgo\.com/i.test(new URL(target).hostname)) continue;
-    const key = target.replace(/\/$/, "");
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const segment = text.slice(headings[i].end, headings[i + 1]?.start ?? text.length);
-    results.push({
-      title: headings[i].title,
-      url: target,
-      snippet: snippetFromJinaSegment(segment),
-    });
+  let sawText = false;
+  let sawRecords = false;
+  let sawNoResults = false;
+  for (const block of result.content) {
+    if (!isObject(block) || block.type !== "text" || typeof block.text !== "string") continue;
+    sawText = true;
+    const text = block.text.replace(/\r\n?/g, "\n");
+    if (!text.trim()) continue;
+    const records = parseExaRecords(text);
+    if (records.length === 0) {
+      if (isExplicitNoResults(text)) {
+        sawNoResults = true;
+        continue;
+      }
+      throw new Error("Exa returned an unexpected/unparseable search response");
+    }
+    sawRecords = true;
+    for (const record of records) {
+      if (results.length >= maxResults) break;
+      const parsedUrl = parseHttpUrl(record.url);
+      if (!parsedUrl || seen.has(parsedUrl.key)) continue;
+      seen.add(parsedUrl.key);
+      results.push({
+        title: record.title.replace(/\s+/g, " ").trim() || parsedUrl.url,
+        url: parsedUrl.url,
+        snippet: record.snippet.replace(/\s+/g, " ").trim().slice(0, MAX_SNIPPET_CHARS),
+      });
+    }
   }
-  if (results.length === 0) {
-    throw new Error("Jina-proxied DuckDuckGo returned no parseable results");
+  if (!sawText) throw new Error("Exa returned no text content blocks");
+  if (!sawRecords && !sawNoResults) {
+    throw new Error("Exa returned an unexpected/unparseable search response");
+  }
+  if (sawRecords && results.length === 0 && !sawNoResults) {
+    throw new Error("Exa returned records without any valid http(s) URLs");
   }
   return results;
 }
 
-/** First prose line between two headings — skips favicons and breadcrumbs. */
-function snippetFromJinaSegment(segment: string): string {
-  for (const line of segment.split("\n")) {
-    const text = line
-      .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
-      .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
-      .replace(/[*`]/g, "")
-      .trim();
-    if (text.length < 15) continue;
-    if (/^[\w.-]+\.[a-z]{2,}(\/|$)/i.test(text)) continue;
-    return text.slice(0, 300);
-  }
-  return "";
+/** Official Exa hosted MCP — anonymous with optional EXA_API_KEY. */
+async function searchExa(
+  query: string,
+  maxResults: number,
+  signal?: AbortSignal,
+): Promise<SearchResult[]> {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    Accept: "application/json, text/event-stream",
+  };
+  const key = process.env.EXA_API_KEY;
+  if (key) headers["x-api-key"] = key;
+  const { status, text } = await fetchText(
+    EXA_MCP_URL,
+    {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: {
+          name: "web_search_exa",
+          arguments: {
+            query,
+            numResults: maxResults,
+            objective: query.slice(0, 4096),
+          },
+        },
+      }),
+      timeoutMs: 30_000,
+    },
+    signal,
+  );
+  if (status === 429) throw exaRateLimitError();
+  if (status !== 200) throw new Error(`Exa returned HTTP ${status}`);
+  return extractExaSearchResults(parseExaEnvelope(text), maxResults);
 }
 
 /** Tavily Search API — requires TAVILY_API_KEY. */
@@ -366,17 +486,15 @@ async function search(
   if (process.env.BRAVE_SEARCH_API_KEY) {
     backends.push(["brave", () => searchBrave(query, maxResults, signal)]);
   }
-  backends.push(["duckduckgo", () => searchDuckDuckGo(query, maxResults, signal)]);
-  backends.push([
-    "duckduckgo-jina",
-    () => searchDuckDuckGoViaJina(query, maxResults, signal),
-  ]);
+  backends.push(["exa", () => searchExa(query, maxResults, signal)]);
 
   const failures: string[] = [];
   for (const [name, run] of backends) {
+    if (signal?.aborted) throw abortError(signal);
     try {
       return { backend: name, results: await run() };
     } catch (err) {
+      if (signal?.aborted) throw abortError(signal);
       failures.push(`${name}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
@@ -391,21 +509,24 @@ async function fetchAsMarkdown(
   signal?: AbortSignal,
 ): Promise<string> {
   const jinaUrl = `https://r.jina.ai/${targetUrl}`;
-  const { status, text } = await fetchText(
-    jinaUrl,
-    {
-      headers: {
-        Accept: "text/markdown",
-        "User-Agent": "pi-web-search-extension/1.0",
+  try {
+    const { status, text } = await fetchText(
+      jinaUrl,
+      {
+        headers: {
+          Accept: "text/markdown",
+          "User-Agent": "pi-web-search-extension/1.0",
+        },
+        timeoutMs: 30_000,
       },
-      timeoutMs: 30_000,
-    },
-    signal,
-  );
-  if (status === 200 && text.trim().length > 0) {
-    return text;
+      signal,
+    );
+    if (status === 200 && text.trim().length > 0) {
+      return text;
+    }
+  } catch (err) {
+    if (signal?.aborted) throw abortError(signal);
   }
-  // Fallback: raw fetch + naive text extraction.
   const raw = await fetchText(targetUrl, { timeoutMs: 20_000 }, signal);
   if (raw.status >= 400) {
     throw new Error(`Fetch failed: HTTP ${raw.status}`);
@@ -446,6 +567,16 @@ function formatSearchResults(results: SearchResult[], backend: string): string {
   return `Results (backend: ${backend}):\n\n${lines.join("\n\n")}`;
 }
 
+function normalizeMaxResults(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return 5;
+  return Math.min(Math.max(Math.trunc(value), 1), 10);
+}
+
+function truncateSearchOutput(text: string): string {
+  if (text.length <= MAX_OUTPUT_CHARS) return text;
+  return text.slice(0, MAX_OUTPUT_CHARS - TRUNCATION_NOTE.length) + TRUNCATION_NOTE;
+}
+
 /* ------------------------------ Extension ------------------------------ */
 
 export default function (pi: ExtensionAPI) {
@@ -454,7 +585,7 @@ export default function (pi: ExtensionAPI) {
       ? "tavily"
       : process.env.BRAVE_SEARCH_API_KEY
         ? "brave"
-        : "duckduckgo → jina (fallback chain)";
+        : "exa";
     ctx.ui.notify(`Web search loaded (backend: ${backend})`, "info");
   });
 
@@ -506,7 +637,7 @@ export default function (pi: ExtensionAPI) {
     },
     async execute(_toolCallId, params, signal) {
       const query = params.query.trim();
-      const max = Math.min(Math.max(params.max_results ?? 5, 1), 10);
+      const max = normalizeMaxResults(params.max_results);
       if (!query) {
         return {
           content: [{ type: "text", text: "Error: empty query." }],
@@ -517,7 +648,12 @@ export default function (pi: ExtensionAPI) {
       try {
         const { backend, results } = await search(query, max, signal);
         return {
-          content: [{ type: "text", text: formatSearchResults(results, backend) }],
+          content: [
+            {
+              type: "text",
+              text: truncateSearchOutput(formatSearchResults(results, backend)),
+            },
+          ],
           details: { backend, count: results.length, query },
         };
       } catch (err) {
